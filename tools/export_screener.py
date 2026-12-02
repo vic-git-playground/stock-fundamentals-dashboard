@@ -22,6 +22,12 @@
   累積近4Q EPS YoY (R) = Bwd.EPS 最新一個季底欄 vs 去年同季 −1（×100）
   今年Est. EPS YoY (S) = 預估今年EPS成長 最新一欄
   明年Est. EPS YoY (T) = 明年EPS / 今年EPS − 1（×100）；今年EPS<0 或明年空白則不給值
+  今年/明年 Y/Y 1M、3M 變化（新增，單位 pp）= Y/Y 的上修／下修幅度（Y/Y 的二階變化）
+                   以「今年Est.EPS」「明年Est.EPS」「預估今年EPS成長」三張月資料 sheet 計算：
+                     今年 Y/Y(月) = 預估今年EPS成長；明年 Y/Y(月) = 明年EPS/今年EPS − 1（今年EPS>0）
+                     變化 = 最新月 Y/Y − N 個月前 Y/Y
+                   跨年時用「同一個目標年度」比：例如 2027/01 的今年 Y/Y 對比 2026/11 的「明年」Y/Y
+                   （兩者都是在估 2027 年）；明年 Y/Y 跨年時沒有可比的舊值（沒有後年預估），不給值
   10年月營收排行 (U)    = 最新單月營收在月營收 sheet 全部月份中的名次（1 = 最高）；
                          最新月還沒公布就用上個月
   4Q GPM / OPM / NIM (V/W/X) = Margin sheet 三個區塊（毛利率、營業利益率、稅前純益率）
@@ -63,6 +69,10 @@ COLUMNS = [
     ('eps_yoy_4q',  '累積近4Q EPS YoY', 'num'),
     ('eps_yoy_cur', '今年Est. EPS YoY', 'num'),
     ('eps_yoy_nxt', '明年Est. EPS YoY', 'num'),
+    ('eps_yoy_cur_d1m', '今年Y/Y 1M變化(pp)', 'num'),
+    ('eps_yoy_cur_d3m', '今年Y/Y 3M變化(pp)', 'num'),
+    ('eps_yoy_nxt_d1m', '明年Y/Y 1M變化(pp)', 'num'),
+    ('eps_yoy_nxt_d3m', '明年Y/Y 3M變化(pp)', 'num'),
     ('rev_rank',    '10年月營收排行',   'num'),
     ('gpm_4q',      '4Q GPM',         'num'),
     ('opm_4q',      '4Q OPM',         'num'),
@@ -329,6 +339,13 @@ def compute(extract_dir, log=print):
     bwd_prev_col = bwd_ym2col.get(bwd_cols[bwd_latest_col] - 100) if bwd_latest_col else None
 
     gty_latest_col = min(gty_cols) if gty_cols else None
+    gty_ym2col = {ym: cn for cn, ym in gty_cols.items()}
+    latest_ym = ty_cols[latest_ty_col]
+
+    def ym_sub(ym, k):
+        y, m = divmod(ym, 100)
+        idx = y * 12 + (m - 1) - k
+        return (idx // 12) * 100 + idx % 12 + 1
     rev_sorted_cols = sorted(rev_cols)
 
     # Margin：同一季別由左到右出現三次 = 毛利率 / 營業利益率 / 稅前純益率
@@ -405,6 +422,30 @@ def compute(extract_dir, log=print):
             r = safe_div(eps_ny, eps_ty)
             eps_yoy_nxt = 100 * (r - 1) if r is not None else None
 
+        # 今年 / 明年 Y/Y 的 1M、3M 變化（pp）
+        gty_row = r_gty.get(code, {})
+
+        def yoy_cur_at(ym):
+            return num(gty_row.get(gty_ym2col.get(ym)))
+
+        def yoy_nxt_at(ym):
+            t = num(ty_row.get(ty_ym2col.get(ym)))
+            n = num(ny_row.get(ny_ym2col.get(ym)))
+            if t is None or n is None or t <= 0:
+                return None
+            return 100 * (n / t - 1)
+
+        def yoy_delta(kind, k):
+            now = yoy_cur_at(latest_ym) if kind == 'cur' else yoy_nxt_at(latest_ym)
+            p = ym_sub(latest_ym, k)
+            if p // 100 == latest_ym // 100:
+                prev = yoy_cur_at(p) if kind == 'cur' else yoy_nxt_at(p)
+            elif kind == 'cur' and p // 100 == latest_ym // 100 - 1:
+                prev = yoy_nxt_at(p)          # 去年當時的「明年」= 今年這個目標年度
+            else:
+                prev = None
+            return None if (now is None or prev is None) else now - prev
+
         # 10 年月營收排行
         rv = r_rev.get(code, {})
         rev_vals = [num(rv.get(cn)) for cn in rev_sorted_cols]
@@ -434,6 +475,10 @@ def compute(extract_dir, log=print):
             'eps_yoy_4q': eps_yoy_4q,
             'eps_yoy_cur': eps_yoy_cur,
             'eps_yoy_nxt': eps_yoy_nxt,
+            'eps_yoy_cur_d1m': yoy_delta('cur', 1),
+            'eps_yoy_cur_d3m': yoy_delta('cur', 3),
+            'eps_yoy_nxt_d1m': yoy_delta('nxt', 1),
+            'eps_yoy_nxt_d3m': yoy_delta('nxt', 3),
             'rev_rank': rev_rank,
             'gpm_4q': gpm,
             'opm_4q': opm,

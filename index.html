@@ -233,6 +233,10 @@
     <div class="card"><h3>月營收</h3><canvas id="chart_rev"></canvas></div>
     <div class="card"><h3>Margin<span class="hint" id="marginHint"></span></h3><canvas id="chart_margin"></canvas></div>
     <div class="card"><h3>預估今年/明年 EPS 趨勢</h3><canvas id="chart_eps"></canvas></div>
+    <div class="card"><h3>預估 EPS Y/Y 走勢（今年／明年）<span class="hint"><span id="epsYoyHint"></span>
+      柱狀＝Y/Y 變化
+      <select id="epsYoyLag" style="background:var(--panel2); border:1px solid var(--border); color:var(--text); border-radius:4px; font-size:11px; padding:1px 4px;">
+        <option value="1">1M</option><option value="3">3M</option></select></span></h3><canvas id="chart_epsyoy"></canvas></div>
     <div class="card"><h3>法人持股比例(%)（近三年）</h3><canvas id="chart_holdings"></canvas></div>
     <div class="card"><h3>PE 與 Fwd. EPS Y/Y</h3><canvas id="chart_peyoy"></canvas></div>
   </div>
@@ -540,6 +544,7 @@ function renderAll(d){
   renderRevenue(d);
   renderMargin(d);
   renderEpsTrend(d);
+  renderEpsYoy(d);
   renderHoldings(d);
   renderPeYoy(d);
 }
@@ -992,6 +997,122 @@ function renderEpsTrend(d){
       lineDs('預估明年EPS', m.eps_next_year, BLUE, {width:2}),
     ]},
     options: baseOpts()
+  });
+}
+
+/* ---------- 預估 EPS Y/Y 走勢與變化（Y/Y 的二階變化）----------
+   今年 Y/Y = 預估今年EPS成長（CMoney，對去年實際 EPS）
+   明年 Y/Y = 明年預估 EPS / 今年預估 EPS − 1（今年 EPS > 0 才算）
+   變化(pp) = 當月 Y/Y − N 個月前 Y/Y。跨年時比「同一個目標年度」：
+     1 月的今年 Y/Y 對比去年 12 月的「明年」Y/Y（都在估同一年）；明年 Y/Y 跨年沒有舊值可比 → 空白 */
+const EPS_YOY_LAG_KEY = 'epsYoyLag_v1';
+function ymOf(s){
+  const dg = String(s==null ? '' : s).replace(/\D/g,'');
+  return dg.length >= 6 ? parseInt(dg.slice(0,6), 10) : null;
+}
+function ymSub(ym, k){
+  const idx = Math.floor(ym/100)*12 + (ym%100 - 1) - k;
+  return Math.floor(idx/12)*100 + (idx%12) + 1;
+}
+const isNum = v => v!==null && v!==undefined && v!=='' && isFinite(v);
+function epsYoySeries(d){
+  // 以週資料為主：每個月取該月最後一個有值的週（週資料比月資料多最新一個月，跟篩選器一致）
+  const m = d.monthly || {}, w = d.weekly || {};
+  const useWeekly = Array.isArray(w.dates) && Array.isArray(w.eps_growth_this_year);
+  const byYm = {};
+  function put(ym, key, v){
+    if(ym==null || !isNum(v)) return;
+    (byYm[ym] = byYm[ym] || {})[key] = Number(v);
+  }
+  if(useWeekly){
+    w.dates.forEach((iso, i) => {
+      const ym = ymOf(iso);
+      put(ym, 'g', w.eps_growth_this_year[i]);
+      if(w.eps_this_year) put(ym, 't', w.eps_this_year[i]);
+      if(w.eps_next_year) put(ym, 'n', w.eps_next_year[i]);
+    });
+  }
+  (m.dates || []).forEach((iso, i) => {        // 週資料缺的欄位用月資料補
+    const ym = ymOf(iso);
+    if(ym==null) return;
+    const o = byYm[ym] = byYm[ym] || {};
+    if(!('t' in o) && m.eps_this_year && isNum(m.eps_this_year[i])) o.t = Number(m.eps_this_year[i]);
+    if(!('n' in o) && m.eps_next_year && isNum(m.eps_next_year[i])) o.n = Number(m.eps_next_year[i]);
+    if(!('g' in o) && m.eps_growth_this_year && isNum(m.eps_growth_this_year[i])) o.g = Number(m.eps_growth_this_year[i]);
+  });
+  const yms = Object.keys(byYm).map(Number).filter(ym => 'g' in byYm[ym] || 't' in byYm[ym]).sort((x,y)=>x-y);
+  const labels = yms.map(ym => `${Math.floor(ym/100)}-${String(ym%100).padStart(2,'0')}`);
+  const cur = yms.map(ym => ('g' in byYm[ym]) ? byYm[ym].g : null);
+  const nxt = yms.map(ym => {
+    const o = byYm[ym];
+    return (isNum(o.t) && isNum(o.n) && o.t > 0) ? 100*(o.n/o.t - 1) : null;
+  });
+  const pos = {};
+  yms.forEach((ym, i) => { if(ym!=null) pos[ym] = i; });
+  function delta(k){
+    const dc = [], dn = [];
+    yms.forEach((ym, i) => {
+      const p = ym==null ? null : ymSub(ym, k);
+      const j = p==null ? undefined : pos[p];
+      if(j === undefined){ dc.push(null); dn.push(null); return; }
+      const sameYear = Math.floor(p/100) === Math.floor(ym/100);
+      const prevCur = sameYear ? cur[j] : (Math.floor(p/100) === Math.floor(ym/100)-1 ? nxt[j] : null);
+      dc.push(isNum(cur[i]) && isNum(prevCur) ? cur[i] - prevCur : null);
+      dn.push(sameYear && isNum(nxt[i]) && isNum(nxt[j]) ? nxt[i] - nxt[j] : null);
+    });
+    return {dc, dn};
+  }
+  return {yms, labels, cur, nxt, delta};
+}
+function lastNum(arr){
+  for(let i=arr.length-1;i>=0;i--) if(isNum(arr[i])) return arr[i];
+  return null;
+}
+function fmtPp(v){ return isNum(v) ? (v>0?'+':'') + v.toFixed(1) + 'pp' : '-'; }
+function renderEpsYoy(d){
+  const lagSel = document.getElementById('epsYoyLag');
+  const saved = localStorage.getItem(EPS_YOY_LAG_KEY);
+  if(saved && lagSel.value !== saved) lagSel.value = saved;
+  if(!lagSel.dataset.bound){
+    lagSel.dataset.bound = '1';
+    lagSel.addEventListener('change', () => {
+      localStorage.setItem(EPS_YOY_LAG_KEY, lagSel.value);
+      if(currentData) renderEpsYoy(currentData);
+    });
+  }
+  const k = parseInt(lagSel.value, 10) || 1;
+  const s = epsYoySeries(d);
+  const {dc, dn} = s.delta(k);
+  const n = s.yms.length;
+  const lastCur = s.cur[n-1], lastNxt = s.nxt[n-1];
+  document.getElementById('epsYoyHint').textContent =
+    `今年 ${fmtNum(lastCur,1)}%（${fmtPp(dc[n-1])}）／明年 ${fmtNum(lastNxt,1)}%（${fmtPp(dn[n-1])}）　`;
+  upsertChart('chart_epsyoy', {
+    data:{ labels:s.labels, datasets:[
+      { type:'bar', label:`今年Y/Y ${k}M變化(pp)`, data:dc, backgroundColor:'rgba(232,233,236,0.35)', yAxisID:'y1', order:2 },
+      { type:'bar', label:`明年Y/Y ${k}M變化(pp)`, data:dn, backgroundColor:'rgba(59,125,216,0.45)', yAxisID:'y1', order:2 },
+      Object.assign(lineDs('今年Y/Y(%)', s.cur, BLACK, {width:2, yAxisID:'y'}), {type:'line', order:1}),
+      Object.assign(lineDs('明年Y/Y(%)', s.nxt, BLUE, {width:2, yAxisID:'y'}), {type:'line', order:1}),
+    ]},
+    options: baseOpts({
+      plugins:{
+        legend:{ labels:{ color: GRAY, boxWidth:14, font:{size:11} } },
+        tooltip:{ mode:'index', intersect:false, callbacks:{
+          label: c => {
+            const v = c.parsed.y;
+            if(!isNum(v)) return `${c.dataset.label}: -`;
+            return c.dataset.yAxisID === 'y1' ? `${c.dataset.label}: ${fmtPp(v)}` : `${c.dataset.label}: ${v.toFixed(1)}%`;
+          }
+        }}
+      },
+      scales:{
+        x:{ ticks:{ color:GRAY, maxTicksLimit:14, font:{size:10} }, grid:{ color:'#242832' } },
+        y:{ position:'left', title:{display:true, text:'Y/Y (%)', color:GRAY, font:{size:10}},
+            ticks:{ color:GRAY, font:{size:10} }, grid:{ color:'#242832' } },
+        y1:{ position:'right', title:{display:true, text:'變化 (pp)', color:GRAY, font:{size:10}},
+             ticks:{ color:GRAY, font:{size:10} }, grid:{ display:false } },
+      }
+    })
   });
 }
 
