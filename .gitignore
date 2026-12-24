@@ -1,0 +1,13 @@
+*.xlsm
+*.xlsx
+data/*.json
+!data/manifest.json
+data/chunks/
+data/chunks_index.js
+data/all_data.js
+__pycache__/
+*.pyc
+refresh_log.txt
+publish_log.txt
+Thumbs.db
+.DS_Store
